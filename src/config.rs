@@ -26,6 +26,10 @@ pub struct Config {
     /// Re-read the file and re-render when it changes on disk, keeping the
     /// scroll position.
     pub hot_reload: bool,
+    /// When the view is scrolled to the end and the document grows (hot
+    /// reload, resize, a diagram finishing), stay pinned to the new end,
+    /// like `tail -f`. Scrolled anywhere else, the position is kept.
+    pub follow_bottom: bool,
     /// How table cells that don't fit start out: "wrap" onto extra lines, or
     /// "compact" (one line per row, cut with …). Toggled in the pager with w.
     pub table_view: String,
@@ -44,6 +48,7 @@ impl Default for Config {
             code_theme: None,
             default_view: "rendered".to_string(),
             hot_reload: true,
+            follow_bottom: true,
             table_view: "wrap".to_string(),
             mouse: true,
         }
@@ -102,6 +107,10 @@ default_view = "rendered"
 # Re-read the file and re-render when it changes on disk (e.g. an editor or
 # an agent writes it), keeping the scroll position.
 hot_reload = true
+
+# When scrolled to the very bottom and new content appears below, stay at
+# the bottom (like tail -f). Scrolled anywhere else, the position is kept.
+follow_bottom = true
 
 # Table cells that don't fit: "wrap" onto extra lines, or "compact" (one
 # line per row, cut with …). Toggle in the pager with w.

@@ -342,6 +342,14 @@ impl<'a> Pager<'a> {
         self.lines().len().saturating_sub(self.content_h())
     }
 
+    /// Whether a re-render should keep the view on the document's last line:
+    /// `follow_bottom` is on and the view is currently scrolled to the end.
+    /// A document that already fits the screen counts, so it starts
+    /// following as soon as it grows past one page.
+    fn pinned_to_bottom(&self) -> bool {
+        self.cfg.follow_bottom && self.top >= self.max_top()
+    }
+
     fn main_loop(&mut self, out: &mut io::Stdout) -> Result<()> {
         // Text first; image bytes stream out afterwards between input polls.
         self.draw(out)?;
@@ -446,11 +454,12 @@ impl<'a> Pager<'a> {
         if source == self.source {
             return false;
         }
+        let pinned = self.pinned_to_bottom();
         self.source = source;
         self.selection = None;
         self.mouse_down = None;
         self.doc = render(&self.source, self.hl, &self.render_opts());
-        self.top = self.top.min(self.max_top());
+        self.top = if pinned { self.max_top() } else { self.top.min(self.max_top()) };
         self.research();
         self.images_stale = true;
         true
@@ -459,13 +468,18 @@ impl<'a> Pager<'a> {
     fn resize(&mut self, w: u16, h: u16) {
         let old_len = self.lines().len().max(1);
         let frac = self.top as f64 / old_len as f64;
+        let pinned = self.pinned_to_bottom();
         self.w = if w == 0 { 80 } else { w };
         self.h = if h == 0 { 24 } else { h };
         self.image_mode = detect_image_mode();
         self.selection = None;
         self.mouse_down = None;
         self.doc = render(&self.source, self.hl, &self.render_opts());
-        self.top = ((frac * self.lines().len() as f64) as usize).min(self.max_top());
+        self.top = if pinned {
+            self.max_top()
+        } else {
+            ((frac * self.lines().len() as f64) as usize).min(self.max_top())
+        };
         self.research();
     }
 
@@ -2036,6 +2050,42 @@ mod tests {
         pager.mouse(mouse(MouseEventKind::Up(MouseButton::Left), 2, 0));
         assert!(pager.top > 0);
         assert!(pager.pending_copy.is_none());
+    }
+
+    #[test]
+    fn reload_follows_bottom_only_when_scrolled_to_end() {
+        let dir = std::env::temp_dir().join(format!("mdview-follow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("doc.md");
+        let para = |n: usize| (0..n).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n\n");
+        std::fs::write(&path, para(10)).unwrap();
+        let hl = Highlighter::new("base16-ocean.dark");
+        for follow in [true, false] {
+            let cfg = Config { follow_bottom: follow, ..Config::default() };
+            let mut pager = Pager::new(&para(10), "", Some(&path), None, &cfg, &hl, None, false, TermTheme::Dark);
+            pager.w = 80;
+            pager.h = 5;
+            pager.resize(80, 5);
+
+            // At the bottom: growing the file keeps the view at the new end
+            // (or in place when follow_bottom is off).
+            pager.top = pager.max_top();
+            let old_top = pager.top;
+            pager.source = para(10);
+            pager.file_stamp = None;
+            std::fs::write(&path, para(20)).unwrap();
+            assert!(pager.reload_if_changed());
+            assert_eq!(pager.top, if follow { pager.max_top() } else { old_top });
+            assert!(pager.max_top() > old_top);
+
+            // Not at the bottom: position is kept either way.
+            pager.top = 2;
+            pager.file_stamp = None;
+            std::fs::write(&path, para(30)).unwrap();
+            assert!(pager.reload_if_changed());
+            assert_eq!(pager.top, 2);
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

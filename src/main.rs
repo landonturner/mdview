@@ -37,6 +37,7 @@ Config file: ~/.config/mdview/config.toml
   code_theme = \"base16-ocean.dark\"
   default_view = \"rendered\"   # or \"text\": show diagram blocks as source
   hot_reload = true           # re-render when the file changes on disk
+  follow_bottom = true        # at the bottom, stay there as content grows
   table_view = \"wrap\"        # or \"compact\": one line per row, cut with …
 
 Press h inside the pager for key bindings.";

@@ -199,6 +199,9 @@ default_view = "rendered"
 # Re-render when the file changes on disk, keeping the scroll position.
 hot_reload = true
 
+# At the bottom when new content appears below, stay at the bottom.
+follow_bottom = true
+
 # Long table cells: "wrap" onto extra lines, or "compact" (one line, cut with …).
 table_view = "wrap"
 
@@ -226,3 +229,5 @@ Inside tmux, `set -g mouse on` is needed for clicks to reach the pane.
 changes on disk and re-render in place, keeping your scroll position, so a
 document being written by an editor or an agent stays current without
 reopening it. Set it to `false` to freeze the view at open time.
+If you are scrolled to the very bottom when the document grows, the view
+follows the new end, like `tail -f`; set `follow_bottom = false` to stay put.
