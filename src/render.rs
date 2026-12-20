@@ -12,7 +12,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 const QUOTE_BAR: char = '▎';
 const MAX_TABLE_CELL: usize = 40;
 /// Tallest an inline image renders, in terminal rows.
-const MAX_IMAGE_ROWS: u16 = 24;
+pub const MAX_IMAGE_ROWS: u16 = 24;
 
 /// How images are drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -106,10 +106,13 @@ pub struct RenderOpts<'a> {
     /// Light/dark terminal background; picks link blue, H6 color, and
     /// diagram colors.
     pub theme: TermTheme,
+    /// Tallest an inline image may be, in rows. [`MAX_IMAGE_ROWS`] in a
+    /// document; the whole screen in image-viewer mode.
+    pub max_image_rows: u16,
 }
 
 pub fn render(source: &str, hl: &Highlighter, opts: &RenderOpts) -> Document {
-    let RenderOpts { width, base, image_mode, diagrams, wrap_tables, resolve_links, theme } = *opts;
+    let RenderOpts { width, base, image_mode, diagrams, wrap_tables, resolve_links, theme, max_image_rows } = *opts;
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_TABLES);
     opts.insert(Options::ENABLE_STRIKETHROUGH);
@@ -126,6 +129,7 @@ pub fn render(source: &str, hl: &Highlighter, opts: &RenderOpts) -> Document {
         wrap_tables,
         resolve_links,
         theme,
+        max_image_rows: max_image_rows.max(1),
         images: Vec::new(),
         lines: Vec::new(),
         headings: Vec::new(),
@@ -185,6 +189,7 @@ struct Renderer<'a> {
     wrap_tables: bool,
     resolve_links: bool,
     theme: TermTheme,
+    max_image_rows: u16,
     images: Vec<KittyImage>,
     lines: Vec<Line>,
     headings: Vec<Heading>,
@@ -762,7 +767,7 @@ impl<'a> Renderer<'a> {
             return None;
         };
         let max_w = self.avail() as u32 * cell_w.max(1) as u32;
-        let max_h = MAX_IMAGE_ROWS as u32 * cell_h.max(1) as u32;
+        let max_h = self.max_image_rows as u32 * cell_h.max(1) as u32;
         let prepared = crate::images::request(&path, max_w, max_h)?;
         self.queue_kitty_image(prepared.png.clone(), prepared.width, prepared.height)
     }
@@ -783,7 +788,7 @@ impl<'a> Renderer<'a> {
         // upscaling beyond the image's native pixel size.
         let (cell_w, cell_h) = (cell_w.max(1) as f64, cell_h.max(1) as f64);
         let scale = (self.avail() as f64 * cell_w / px_w)
-            .min(MAX_IMAGE_ROWS as f64 * cell_h / px_h)
+            .min(self.max_image_rows as f64 * cell_h / px_h)
             .min(1.0);
         let cols = ((px_w * scale / cell_w).ceil() as u16).max(1);
         let rows = ((px_h * scale / cell_h).ceil() as u16).max(1);
@@ -1150,6 +1155,7 @@ mod tests {
             wrap_tables: true,
             resolve_links: true,
             theme: TermTheme::Dark,
+            max_image_rows: MAX_IMAGE_ROWS,
         }
     }
 

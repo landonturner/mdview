@@ -218,6 +218,11 @@ nothing is cut off; `"compact"` keeps one line per row and trims overflow with
 `mouse = true` (the default) lets you click links, images, and directory-tree
 rows, scroll with the wheel, and drag to highlight document text. Clicks
 activate on release, so dragging across a link selects it without opening it.
+Clicking an image opens it in the system viewer. Inside a Rex
+terminal it opens instead in a floating Rex pane, full-size, so it works from
+any device viewing the session; `q` closes it, and clicking the image there
+opens the file on the device you are using (`rex open`). `mdview picture.png`
+runs that viewer directly.
 Releasing a drag automatically copies nonempty selected text to the clipboard.
 Press `y` or `Ctrl+C` to copy it again, and `Esc` to clear the highlight. Copy uses
 the system clipboard on macOS and OSC 52 on other platforms (terminal support

@@ -1,6 +1,6 @@
 use crate::config::Config;
 use crate::index::DirIndex;
-use crate::render::{render, Document, Highlighter, ImageMode, RenderOpts, TermTheme};
+use crate::render::{render, Document, Highlighter, ImageMode, RenderOpts, TermTheme, MAX_IMAGE_ROWS};
 use crate::text::{Line, Style};
 use anyhow::Result;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -28,6 +28,7 @@ pub fn run(
     base: Option<&std::path::Path>,
     resolve_links: bool,
     theme: TermTheme,
+    image_view: bool,
 ) -> Result<()> {
     let mut out = io::stdout();
     enable_raw_mode()?;
@@ -39,8 +40,12 @@ pub fn run(
             if cfg.mouse {
                 execute!(out, crossterm::event::EnableMouseCapture)?;
             }
-            Pager::new(source, title, path, index, cfg, hl, base, resolve_links, theme)
-                .main_loop(&mut out)
+            let mut pager = Pager::new(source, title, path, index, cfg, hl, base, resolve_links, theme);
+            if image_view {
+                pager.image_view = true;
+                pager.resize(pager.w, pager.h);
+            }
+            pager.main_loop(&mut out)
         });
     let _ = crate::kitty::delete_all(&mut out);
     if cfg.mouse {
@@ -139,6 +144,9 @@ struct Pager<'a> {
     /// when last checked, so replacing an image file re-renders it even
     /// though the markdown is unchanged. Tagged with the document path it
     /// belongs to and reset when that changes.
+    /// Image-viewer mode (`mdview picture.png`): the one image fills the
+    /// screen, and a click opens it on the user's own device.
+    image_view: bool,
     image_stamps: (Option<std::path::PathBuf>, std::collections::HashMap<std::path::PathBuf, Option<FileStamp>>),
     cfg: &'a Config,
     hl: &'a Highlighter,
@@ -220,6 +228,7 @@ impl<'a> Pager<'a> {
                 wrap_tables,
                 resolve_links,
                 theme,
+                max_image_rows: MAX_IMAGE_ROWS,
             },
         );
         let mode = if index.is_some() { Mode::Index } else { Mode::Normal };
@@ -237,6 +246,7 @@ impl<'a> Pager<'a> {
             path: path.map(Path::to_path_buf),
             file_stamp: path.and_then(file_stamp),
             image_stamps: Default::default(),
+            image_view: false,
             cfg,
             hl,
             base: base.map(|p| p.to_path_buf()),
@@ -282,6 +292,12 @@ impl<'a> Pager<'a> {
             wrap_tables: self.wrap_tables,
             resolve_links: self.resolve_links,
             theme: self.theme,
+            // The viewer leaves one row for the caption under the image.
+            max_image_rows: if self.image_view {
+                (self.content_h().saturating_sub(1).max(1)).min(u16::MAX as usize) as u16
+            } else {
+                MAX_IMAGE_ROWS
+            },
         }
     }
 
@@ -1237,7 +1253,7 @@ impl<'a> Pager<'a> {
             .and_then(|img| img.src.clone())
         {
             let target = self.resolve_image_path(&src);
-            open_external(&target, &mut self.message);
+            self.open_image(&target);
             return true;
         }
         let margin = effective_margin(self.cfg, self.w) as usize;
@@ -1261,6 +1277,39 @@ impl<'a> Pager<'a> {
                 true
             }
             None => false,
+        }
+    }
+
+    /// Opens a local image. Inside Rex it opens full-size in a floating
+    /// pane running mdview's image viewer, which works from any device
+    /// viewing the session; in that viewer a click hands the file to
+    /// `rex open`, which opens it on the viewing device. Elsewhere, and when
+    /// Rex refuses, it goes to the system opener.
+    fn open_image(&mut self, target: &str) {
+        if target.contains("://") {
+            open_external(target, &mut self.message);
+            return;
+        }
+        let Some(rex_block) = std::env::var("REX_BLOCK").ok().filter(|b| !b.is_empty()) else {
+            open_external(target, &mut self.message);
+            return;
+        };
+        let result = if self.image_view {
+            run_rex(&["open", target])
+        } else {
+            float_image_viewer(&rex_block, Path::new(target))
+        };
+        match result {
+            Ok(()) => {
+                let name = Path::new(target).file_name().map_or(target.into(), |n| n.to_string_lossy());
+                self.message = Some(format!("Opened {name}"));
+            }
+            Err(err) => {
+                open_external(target, &mut self.message);
+                if let Some(m) = self.message.as_mut() {
+                    m.push_str(&format!(" (rex: {err})"));
+                }
+            }
         }
     }
 
@@ -1362,6 +1411,10 @@ impl<'a> Pager<'a> {
             }
             if !Path::new(path).exists() {
                 self.message = Some(format!("Not found: {path}"));
+                return;
+            }
+            if is_image_path(Path::new(path)) {
+                self.open_image(path);
                 return;
             }
         }
@@ -1799,6 +1852,48 @@ fn slugify(text: &str) -> String {
 }
 
 /// Hands a URL to the OS opener, detached so the pager keeps its screen.
+/// Image files mdview can show in its image viewer.
+pub fn is_image_path(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["png", "jpg", "jpeg", "gif", "webp"].iter().any(|x| e.eq_ignore_ascii_case(x))
+    })
+}
+
+/// Runs `rex ARGS...` and turns a failure into its first line of stderr.
+fn run_rex(args: &[&str]) -> Result<(), String> {
+    let out = std::process::Command::new("rex")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    Err(err.lines().find(|l| !l.trim().is_empty()).unwrap_or("failed").trim().to_string())
+}
+
+/// Opens a floating Rex layer over the window the user is looking at,
+/// running this mdview binary in image-viewer mode on `image`. The layer
+/// closes itself when the viewer quits.
+fn float_image_viewer(rex_block: &str, image: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let name = image.file_name().map_or_else(|| "image".into(), |n| n.to_string_lossy().into_owned());
+    let mut options = serde_json::json!({
+        "shell": "none",
+        "command": [exe.to_string_lossy(), image.to_string_lossy()],
+    });
+    if let Some(dir) = image.parent() {
+        options["cwd"] = dir.to_string_lossy().into();
+    }
+    let req = serde_json::json!({
+        "bounds": [0.05, 0.05, 0.9, 0.9],
+        "layout": { "block": { "flavor": "com.superlogical.terminal.shell", "label": name, "options": options } },
+        "focus": true,
+    });
+    run_rex(&["api", "call", "-s", rex_block, "session.new_layer", &req.to_string()])
+}
+
 fn open_external(url: &str, message: &mut Option<String>) {
     let opener = if cfg!(target_os = "macos") {
         "open".to_string()
@@ -2133,6 +2228,25 @@ mod tests {
             assert_eq!(pager.top, 2);
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn recognizes_viewable_image_paths() {
+        assert!(is_image_path(Path::new("/a/b.PNG")));
+        assert!(is_image_path(Path::new("shot.jpeg")));
+        assert!(!is_image_path(Path::new("notes.md")));
+        assert!(!is_image_path(Path::new("png")));
+    }
+
+    #[test]
+    fn image_view_sizes_images_to_the_screen() {
+        let cfg = Config::default();
+        let hl = Highlighter::new("base16-ocean.dark");
+        let mut pager = Pager::new("", "", None, None, &cfg, &hl, None, false, TermTheme::Dark);
+        pager.h = 50;
+        assert_eq!(pager.render_opts().max_image_rows, MAX_IMAGE_ROWS);
+        pager.image_view = true;
+        assert_eq!(pager.render_opts().max_image_rows, 48);
     }
 
     #[test]

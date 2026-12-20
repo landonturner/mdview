@@ -15,11 +15,12 @@ use text::{Line, Style};
 const USAGE: &str = "\
 mdview - a less-style pager for markdown files
 
-Usage: mdview [OPTIONS] [FILE|DIR]
+Usage: mdview [OPTIONS] [FILE|DIR|IMAGE]
        command | mdview
 
 Given a directory, mdview lists the markdown documents in it: j/k or the
-arrows move, Enter opens one, q returns to the list.
+arrows move, Enter opens one, q returns to the list. Given an image
+(png, jpg, gif, webp), mdview shows it filling the screen.
 
 Options:
   -w, --width <N>       Reflow paragraphs to at most N columns (default 120,
@@ -132,12 +133,30 @@ fn main() -> Result<()> {
             return Ok(());
         }
     }
+    // Image-viewer mode: a one-image document, sized to fill the screen.
+    // Hot reload watches the image itself, not a markdown file.
+    let image_view = args
+        .file
+        .as_deref()
+        .map(std::path::Path::new)
+        .filter(|p| dir_index.is_none() && pager::is_image_path(p) && p.is_file())
+        .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
+    if image_view.is_some() {
+        cfg.wrap_width = 0;
+        cfg.left_margin = 0;
+    }
     let file_path = args
         .file
         .as_deref()
-        .filter(|p| *p != "-" && dir_index.is_none())
+        .filter(|p| *p != "-" && dir_index.is_none() && image_view.is_none())
         .map(std::path::PathBuf::from);
     let (source, title, base) = match &args.file {
+        Some(_) if image_view.is_some() => {
+            let img = image_view.as_deref().unwrap();
+            let name = img.file_name().map_or_else(|| "image".into(), |n| n.to_string_lossy().into_owned());
+            let alt: String = name.chars().filter(|c| !"[]\\".contains(*c)).collect();
+            (format!("![{alt}](<{}>)\n", img.display()), name, img.parent().map(|d| d.to_path_buf()))
+        }
         Some(dir) if dir_index.is_some() => {
             let root = std::path::Path::new(dir);
             let name = root
@@ -212,6 +231,7 @@ fn main() -> Result<()> {
                 wrap_tables: cfg.table_view == "wrap",
                 resolve_links: args.file.is_some(),
                 theme,
+                max_image_rows: render::MAX_IMAGE_ROWS,
             },
         );
         let mut out = std::io::BufWriter::new(std::io::stdout().lock());
@@ -234,7 +254,8 @@ fn main() -> Result<()> {
     // stdin's base is only a cwd guess, so relative links stay unresolved
     // there rather than pointing at the wrong files.
     let resolve_links = args.file.is_some();
-    pager::run(&source, &title, file_path.as_deref(), dir_index, &cfg, &hl, base, resolve_links, theme)
+    let image_view = image_view.is_some();
+    pager::run(&source, &title, file_path.as_deref(), dir_index, &cfg, &hl, base, resolve_links, theme, image_view)
 }
 
 /// Handles `--config`: opens the config file in $EDITOR, seeding it with a
