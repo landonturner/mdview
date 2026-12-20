@@ -706,7 +706,7 @@ impl<'a> Renderer<'a> {
                 }
                 self.push_placeholder_block(id, cols, rows);
                 let mut caption = Style::default().dim();
-                caption.link = Some(cap.url);
+                caption.link = self.resolve_link(&cap.url);
                 let alt = if cap.alt.is_empty() { "image" } else { &cap.alt };
                 self.push_line(vec![Span::new(format!("🖼 {alt}"), caption)]);
             }
@@ -714,7 +714,7 @@ impl<'a> Renderer<'a> {
                 let mut s = self.cur_style();
                 s.fg = Some(self.theme.link_color());
                 s.underline = true;
-                s.link = Some(cap.url);
+                s.link = self.resolve_link(&cap.url);
                 self.inline.push(Span::new(format!("🖼 {}", cap.alt), s));
             }
         }
@@ -1292,6 +1292,17 @@ mod tests {
         assert!(links.contains(&"file:///repo/docs/sub/ref.md".into()), "{links:?}");
         assert!(links.contains(&"file:///repo/docs/t.md".into()), "{links:?}");
         assert!(links.contains(&"file:///repo/docs/n.md".into()), "{links:?}");
+    }
+
+    #[test]
+    fn image_links_resolve_against_base() {
+        let hl = Highlighter::new("base16-ocean.dark");
+        let base = Path::new("/repo/docs");
+        let md = "![shot](img/a.png) ![web](https://x.dev/b.png)\n";
+        let doc = render(md, &hl, &RenderOpts { base: Some(base), ..topts(120) });
+        let links = links_of(&doc);
+        assert!(links.contains(&"file:///repo/docs/img/a.png".into()), "{links:?}");
+        assert!(links.contains(&"https://x.dev/b.png".into()), "{links:?}");
     }
 
     #[test]

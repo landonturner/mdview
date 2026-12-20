@@ -135,6 +135,11 @@ struct Pager<'a> {
     path: Option<std::path::PathBuf>,
     /// What `path` looked like when `source` was last read.
     file_stamp: Option<FileStamp>,
+    /// Local images this document has shown, with how each looked on disk
+    /// when last checked, so replacing an image file re-renders it even
+    /// though the markdown is unchanged. Tagged with the document path it
+    /// belongs to and reset when that changes.
+    image_stamps: (Option<std::path::PathBuf>, std::collections::HashMap<std::path::PathBuf, Option<FileStamp>>),
     cfg: &'a Config,
     hl: &'a Highlighter,
     base: Option<std::path::PathBuf>,
@@ -231,6 +236,7 @@ impl<'a> Pager<'a> {
             title: title.to_string(),
             path: path.map(Path::to_path_buf),
             file_stamp: path.and_then(file_stamp),
+            image_stamps: Default::default(),
             cfg,
             hl,
             base: base.map(|p| p.to_path_buf()),
@@ -410,6 +416,14 @@ impl<'a> Pager<'a> {
             if self.cfg.hot_reload && self.reload_if_changed() {
                 changed = true;
             }
+            if self.cfg.hot_reload && !self.viewing_index() && self.images_changed() {
+                // A displayed image was replaced on disk: re-render so the
+                // new pixels are prepared (the memo is keyed by mtime) and
+                // transmitted (ids are content hashes).
+                self.resize(self.w, self.h);
+                self.images_stale = true;
+                changed = true;
+            }
             // Directory mode: pick up documents created or renamed since the
             // last scan (e.g. by an agent writing into the directory).
             if matches!(self.mode, Mode::Index)
@@ -463,6 +477,39 @@ impl<'a> Pager<'a> {
         self.research();
         self.images_stale = true;
         true
+    }
+
+    /// Checks the local images this document has displayed for changes on
+    /// disk. Images seen for the first time are recorded, not reported.
+    /// Images that are mid-preparation or failed to decode drop out of the
+    /// rendered document, so every image seen since the document was opened
+    /// stays watched and a fixed or finished write is still picked up.
+    fn images_changed(&mut self) -> bool {
+        if self.image_stamps.0 != self.path {
+            self.image_stamps = (self.path.clone(), Default::default());
+        }
+        let current: Vec<std::path::PathBuf> = self
+            .doc
+            .images
+            .iter()
+            .filter_map(|img| img.src.as_deref())
+            .filter(|src| !src.contains("://"))
+            .map(|src| std::path::PathBuf::from(self.resolve_image_path(src)))
+            .collect();
+        let stamps = &mut self.image_stamps.1;
+        for p in current {
+            stamps.entry(p.clone()).or_insert_with(|| file_stamp(&p));
+        }
+        let mut changed = false;
+        for (p, stamp) in stamps.iter_mut() {
+            let now = file_stamp(p);
+            // A missing file is usually an atomic replace in progress.
+            if now.is_some() && now != *stamp {
+                *stamp = now;
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn resize(&mut self, w: u16, h: u16) {
@@ -2085,6 +2132,41 @@ mod tests {
             assert!(pager.reload_if_changed());
             assert_eq!(pager.top, 2);
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn replacing_a_displayed_image_file_is_detected() {
+        let dir = std::env::temp_dir().join(format!("mdview-imgwatch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc = dir.join("doc.md");
+        let img = dir.join("a.png");
+        std::fs::write(&doc, "![a](a.png)").unwrap();
+        std::fs::write(&img, b"one").unwrap();
+        let cfg = Config::default();
+        let hl = Highlighter::new("base16-ocean.dark");
+        let mut pager =
+            Pager::new("![a](a.png)", "", Some(&doc), None, &cfg, &hl, Some(&dir), true, TermTheme::Dark);
+        pager.doc.images.push(crate::render::KittyImage {
+            id: 1,
+            png: Default::default(),
+            cols: 1,
+            rows: 1,
+            src: Some("a.png".into()),
+            line: 0,
+        });
+        // First sight records, then nothing changes.
+        assert!(!pager.images_changed());
+        assert!(!pager.images_changed());
+        // A different size changes the stamp even within one mtime tick.
+        std::fs::write(&img, b"two, longer").unwrap();
+        assert!(pager.images_changed());
+        assert!(!pager.images_changed());
+        // Still watched after it drops out of the rendered document
+        // (pending preparation or a failed decode).
+        pager.doc.images.clear();
+        std::fs::write(&img, b"three, longer still").unwrap();
+        assert!(pager.images_changed());
         std::fs::remove_dir_all(&dir).ok();
     }
 

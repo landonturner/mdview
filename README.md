@@ -228,6 +228,8 @@ Inside tmux, `set -g mouse on` is needed for clicks to reach the pane.
 `hot_reload = true` (the default) makes mdview re-read the file whenever it
 changes on disk and re-render in place, keeping your scroll position, so a
 document being written by an editor or an agent stays current without
-reopening it. Set it to `false` to freeze the view at open time.
+reopening it. Local images shown inline are watched too, so replacing an
+image file refreshes it even when the markdown is unchanged. Set it to
+`false` to freeze the view at open time.
 If you are scrolled to the very bottom when the document grows, the view
 follows the new end, like `tail -f`; set `follow_bottom = false` to stay put.
