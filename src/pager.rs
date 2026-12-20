@@ -217,7 +217,7 @@ impl<'a> Pager<'a> {
         let image_mode = detect_image_mode();
         let diagrams = cfg.default_view != "text";
         let wrap_tables = cfg.table_view != "compact";
-        let doc = render(
+        let doc = render_padded(
             source,
             hl,
             &RenderOpts {
@@ -309,7 +309,7 @@ impl<'a> Pager<'a> {
         self.diagrams = !self.diagrams;
         self.selection = None;
         self.mouse_down = None;
-        self.doc = render(&self.source, self.hl, &self.render_opts());
+        self.doc = render_padded(&self.source, self.hl, &self.render_opts());
         self.top = ((frac * self.lines().len() as f64) as usize).min(self.max_top());
         self.images_stale = true;
         self.research();
@@ -330,7 +330,7 @@ impl<'a> Pager<'a> {
         self.wrap_tables = !self.wrap_tables;
         self.selection = None;
         self.mouse_down = None;
-        self.doc = render(&self.source, self.hl, &self.render_opts());
+        self.doc = render_padded(&self.source, self.hl, &self.render_opts());
         self.top = ((frac * self.lines().len() as f64) as usize).min(self.max_top());
         self.images_stale = true;
         self.research();
@@ -488,7 +488,7 @@ impl<'a> Pager<'a> {
         self.source = source;
         self.selection = None;
         self.mouse_down = None;
-        self.doc = render(&self.source, self.hl, &self.render_opts());
+        self.doc = render_padded(&self.source, self.hl, &self.render_opts());
         self.top = if pinned { self.max_top() } else { self.top.min(self.max_top()) };
         self.research();
         self.images_stale = true;
@@ -537,7 +537,7 @@ impl<'a> Pager<'a> {
         self.image_mode = detect_image_mode();
         self.selection = None;
         self.mouse_down = None;
-        self.doc = render(&self.source, self.hl, &self.render_opts());
+        self.doc = render_padded(&self.source, self.hl, &self.render_opts());
         self.top = if pinned {
             self.max_top()
         } else {
@@ -760,7 +760,7 @@ impl<'a> Pager<'a> {
         self.source.clear();
         self.selection = None;
         self.mouse_down = None;
-        self.doc = render("", self.hl, &self.render_opts());
+        self.doc = render_padded("", self.hl, &self.render_opts());
         self.path = None;
         self.file_stamp = None;
         self.back_stack.clear();
@@ -929,7 +929,7 @@ impl<'a> Pager<'a> {
         self.back_stack.clear();
         self.selection = None;
         self.mouse_down = None;
-        self.doc = render(&self.source, self.hl, &self.render_opts());
+        self.doc = render_padded(&self.source, self.hl, &self.render_opts());
         self.top = 0;
         self.search = None;
         self.message = None;
@@ -1448,7 +1448,7 @@ impl<'a> Pager<'a> {
         self.resolve_links = true; // navigated docs always have a real base
         self.selection = None;
         self.mouse_down = None;
-        self.doc = render(&self.source, self.hl, &self.render_opts());
+        self.doc = render_padded(&self.source, self.hl, &self.render_opts());
         self.top = 0;
         self.search = None;
         self.images_stale = true;
@@ -1474,7 +1474,7 @@ impl<'a> Pager<'a> {
         self.file_stamp = self.path.as_deref().and_then(file_stamp);
         self.selection = None;
         self.mouse_down = None;
-        self.doc = render(&self.source, self.hl, &self.render_opts());
+        self.doc = render_padded(&self.source, self.hl, &self.render_opts());
         self.top = prev.top.min(self.max_top());
         self.search = None;
         self.images_stale = true;
@@ -1852,6 +1852,17 @@ fn slugify(text: &str) -> String {
 }
 
 /// Hands a URL to the OS opener, detached so the pager keeps its screen.
+/// Renders for the pager: when the document's last line has content,
+/// adds one empty line after it, so the end of the document doesn't sit
+/// flush against the status bar.
+fn render_padded(source: &str, hl: &Highlighter, opts: &RenderOpts) -> Document {
+    let mut doc = render(source, hl, opts);
+    if doc.lines.last().is_some_and(|l| !l.plain().trim().is_empty()) {
+        doc.lines.push(Line::default());
+    }
+    doc
+}
+
 /// Image files mdview can show in its image viewer.
 pub fn is_image_path(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
@@ -2228,6 +2239,21 @@ mod tests {
             assert_eq!(pager.top, 2);
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn pager_pads_one_empty_line_after_content() {
+        let hl = Highlighter::new("base16-ocean.dark");
+        let cfg = Config::default();
+        for src in ["# Hi\n\npara", "# Hi\n\npara\n\n\n"] {
+            let pager = Pager::new(src, "", None, None, &cfg, &hl, None, false, TermTheme::Dark);
+            let lines = pager.lines();
+            assert!(lines.last().unwrap().plain().trim().is_empty(), "{src:?}");
+            assert!(!lines[lines.len() - 2].plain().trim().is_empty(), "{src:?}");
+        }
+        // An empty document stays empty.
+        let pager = Pager::new("", "", None, None, &cfg, &hl, None, false, TermTheme::Dark);
+        assert!(pager.lines().is_empty());
     }
 
     #[test]
